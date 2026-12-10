@@ -141,6 +141,9 @@ progress::-moz-progress-bar{border-radius:1rem;background:var(--green)}
 #difficultyLabel[data-level="easy"]{color:var(--green)}
 #difficultyLabel[data-level="medium"]{color:#ffd35b}
 #difficultyLabel[data-level="hard"]{color:#ff8e82}
+.dashboard-heading{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.4rem}
+.dashboard-cash{font-size:.875rem;color:var(--muted);font-variant-numeric:tabular-nums}
+.dashboard-cash strong{color:var(--ink);margin-left:.25rem}
 .compact-action-slot,.compact-limit-slot,.compact-alert-slot{display:none}
 @media(max-width:700px),(max-height:550px) and (max-width:1000px) and (pointer:coarse){
   main{width:auto;margin:0;padding:max(.75rem,env(safe-area-inset-top)) max(.75rem,env(safe-area-inset-right)) max(1rem,env(safe-area-inset-bottom)) max(.75rem,env(safe-area-inset-left))}
@@ -302,7 +305,7 @@ main[data-compact] .pace-labels{font-size:.8rem;column-gap:.35rem}
         <div><dt>Route distance</dt><dd id="distance"></dd></div>
         <div><dt>Time allowance</dt><dd id="allowance"></dd></div>
         <div><dt>Average speed needed</dt><dd id="scenarioPace"></dd></div>
-        <div><dt>Cash on hand</dt><dd id="cash"></dd></div>
+        <div><dt>Starting cash</dt><dd id="cash"></dd></div>
         <div><dt>Outside temperature</dt><dd id="weather"></dd></div>
         <div><dt>Difficulty</dt><dd id="difficultyLabel" aria-live="polite"></dd></div>
       </dl>
@@ -458,6 +461,7 @@ main[data-compact] .pace-labels{font-size:.8rem;column-gap:.35rem}
     <section class="panel dashboard-panel" aria-label="Dashboard">
       <div class="dashboard-heading">
         <div class="label">Dashboard</div>
+        <div class="dashboard-cash">Cash on hand <strong id="cashOnHand"></strong></div>
         <div id="compactLimit" class="compact-limit-slot"></div>
         <div id="compactActions" class="compact-action-slot"></div>
       </div>
@@ -561,7 +565,7 @@ main[data-compact] .pace-labels{font-size:.8rem;column-gap:.35rem}
 // Game settings
 // Timing and driving
 const drivingMinutesPerSecond = .5;
-const towingClockMultiplier = 3; // Dispatch and transit.
+const towingClockMultiplier = 3; // Tow dispatch, transit, and repairs.
 const stationMinutesPerSecond = 1 / 60; // One trip second per real second.
 const topSpeedMph = 100;
 const speedTimeConstant = 1; // Driving minutes
@@ -709,6 +713,7 @@ const crossCountryTripStartsAboveMiles = 500;
 const stationPriceCentsRange = [274, 524];
 const stationPriceTenthsOfCent = 9;
 const gallonsPerMinute = 10;
+const bargainHunterMaxPriceMills = 4000;
 
 // Engine heat and cooling
 const highTemperatureF = 205;
@@ -1610,7 +1615,7 @@ function resetScenario() {
   trip = {
     towns:townsAlongRoute(from, to, miles),
     mode:'ready', minutes:0, miles:0, speed:0, temperature:scenario.ambientTemperatureF, target:Math.min(postedLimitAt(0), topSpeedMph),
-    cashCents:scenario.cashCents, fuel:Math.min(tankCapacity, miles * startingFuelRouteShare / fuelReferenceMpg),
+    cashCents:scenario.cashCents, startingCashCents:scenario.cashCents, fuel:Math.min(tankCapacity, miles * startingFuelRouteShare / fuelReferenceMpg),
     stationIndex:0, noticedStations:new Set(), plannedStop:false, stationBrakeTau:null, finishBrakeTau:null, coolingFailed:false, checkEngine:false,
     insured:false, service:null,
     breakdownMilesLeft:scenario.firstBreakdownMiles, coolingMilesLeft:scenario.firstCoolingFailureMiles,
@@ -1618,7 +1623,7 @@ function resetScenario() {
     engineFaultMilesLeft:scenario.firstEngineFaultMiles,
     powerDip:false, powerPhaseMilesLeft:Infinity,
     ticketRiskLeft:nextTicketThreshold(), ticket:null, policeStopped:false, policeSignalLeft:null, pursuitRiskLeft:null,
-    hasCruiseControl:false, hasRadarDetector:false, radarWarningLeft:null, flatTireActive:false, eventLog:[], mechanicDiagnoses:[], completedTows:0, peakSpeedMph:0, backwardTowMiles:0,
+    hasCruiseControl:false, cruiseSlowing:false, hasRadarDetector:false, radarWarningLeft:null, flatTireActive:false, eventLog:[], mechanicDiagnoses:[], completedTows:0, peakSpeedMph:0, backwardTowMiles:0, highestFuelPriceMills:null,
     policeDialogueIndex:Math.floor(scenario.cashCents / (startingCashStepDollars * 100)), policeFarewell:null
   };
   ui.route.textContent = from + ' to ' + to;
@@ -2301,6 +2306,7 @@ function postedLimitAt(mile) {
 }
 
 function setTargetToPostedLimit() {
+  trip.cruiseSlowing = false;
   trip.target = Math.min(postedLimitAt(trip.miles), availableTopSpeed());
   ui.throttle.value = trip.target;
 }
@@ -2358,7 +2364,7 @@ function difficultyDesiredSpeed(limit, milesLeft, minutesLeft, canSpeed) {
   return canSpeed && paceNeeded > limit ? Math.floor(paceNeeded) + 1 : limit;
 }
 
-function simulateDifficultyDrive(route, cash, insured, radar, random, policeRandom = random) {
+function simulateDifficultyDrive(route, cash, insured, radar, random, policeRandom = random, cruise = false) {
   const ambient = route.ambientTemperatureF;
   const car = {
     mile:0, minutes:speedTimeConstant, temperature:ambient, cash,
@@ -2443,7 +2449,8 @@ function simulateDifficultyDrive(route, cash, insured, radar, random, policeRand
     return buyFuelOrRepair(station, true);
   }
 
-  function handleLowerLimit(speed, limit) {
+  function handleLowerLimit(speed, limit, previousLimit) {
+    if (cruise && speed <= previousLimit + policeSpeedBufferMph) return true;
     const excess = speed - limit;
     const overBuffer = excess - policeSpeedBufferMph;
     if (overBuffer <= 0) return true;
@@ -2542,7 +2549,7 @@ function simulateDifficultyDrive(route, cash, insured, radar, random, policeRand
       policeRiskLeft = nextPoliceRisk();
       const excess = speed - zone.limit;
       if (!handlePoliceEncounter(excess, Math.round(excess))) return 'ticket';
-    } else if (nextZone?.mile === car.mile && !handleLowerLimit(speed, nextZone.limit)) {
+    } else if (nextZone?.mile === car.mile && !handleLowerLimit(speed, nextZone.limit, zone.limit)) {
       return 'ticket';
     }
     if (car.temperature >= pullOverTemperatureF) {
@@ -2567,7 +2574,7 @@ function renderDifficulty() {
     const startingCash = trip.cashCents - selectedAccessoryCost();
     for (let run = 0; run < difficultyTrials; run++) {
       const outcome = simulateDifficultyDrive(scenario, startingCash,
-        insured, radar, seededRandom(run), seededRandom(65000 + run));
+        insured, radar, seededRandom(run), seededRandom(65000 + run), ui.buyCruiseControl.checked);
       if (outcome === 'completed') completed++;
     }
     const rate = completed / difficultyTrials;
@@ -2596,9 +2603,12 @@ function selectedAccessoryCost() {
 }
 
 function renderCash() {
-  const previewCost = trip.mode === 'ready' ? selectedAccessoryCost() : 0;
-  const amount = money.format((trip.cashCents - previewCost) / 100);
-  if (ui.cash.textContent !== amount) ui.cash.textContent = amount;
+  const ready = trip.mode === 'ready';
+  const startingCents = ready ? scenario.cashCents - selectedAccessoryCost() : trip.startingCashCents;
+  const startingAmount = money.format(startingCents / 100);
+  const balance = money.format((ready ? startingCents : trip.cashCents) / 100);
+  if (ui.cash.textContent !== startingAmount) ui.cash.textContent = startingAmount;
+  if (ui.cashOnHand.textContent !== balance) ui.cashOnHand.textContent = balance;
 }
 
 function render() {
@@ -3010,6 +3020,8 @@ function tripAwards(won) {
   const secondsLeft = (timeLeft * 60).toFixed(1);
   const towedBack = trip.backwardTowMiles.toFixed(1) + ' mi';
   const peak = trip.peakSpeedMph.toFixed(1);
+  const highestFuelPrice = trip.highestFuelPriceMills;
+  const fuelPrice = pricePerGallon(highestFuelPrice);
   // Higher scores win. For the closest finish and lowest fuel, use the negative value.
   return [
     ['Honorary Tow Truck Passenger', 'Completed ' + trip.completedTows + ' tows.', trip.completedTows >= 2,
@@ -3032,6 +3044,9 @@ function tripAwards(won) {
       won && trip.backwardTowMiles > 0, trip.backwardTowMiles, towedBack + ' towed backward'],
     ['Second Wind', 'Ran out of gas and still finished on time.',
       won && trip.eventLog.some(({label}) => label === 'Ran out of fuel'), scenario.miles, longest],
+    ['Bargain Hunter', 'Highest price paid was ' + fuelPrice + ' per gallon.',
+      won && highestFuelPrice !== null && highestFuelPrice <= bargainHunterMaxPriceMills,
+      -highestFuelPrice, fuelPrice + ' per gallon max'],
     ['Lead Foot', Number(peak) > 95 ? 'Reached ' + peak + ' mph.' : 'Exceeded 95 mph.',
       trip.peakSpeedMph > 95, trip.peakSpeedMph, Number(peak) > 95 ? peak + ' mph' : 'Over 95 mph'],
   ];
@@ -3205,7 +3220,7 @@ function advance(minutes) {
   }
   const riskLeft = inPursuit ? trip.pursuitRiskLeft : trip.ticketRiskLeft;
   const riskAfter = inPursuit ? pursuitRisk : elapsed => trafficStopRisk(elapsed, speedLimitMph);
-  let exposure = signaled || radarActive ? 0 : riskAfter(step);
+  let exposure = signaled || radarActive || (!inPursuit && trip.cruiseSlowing) ? 0 : riskAfter(step);
   const policeEvent = !signaled && !radarActive && exposure > riskLeft;
   if (policeEvent) {
     step = timeToReach(step, riskLeft, riskAfter);
@@ -3233,6 +3248,7 @@ function advance(minutes) {
   trip.minutes = Math.min(scenario.minutes, trip.minutes + step);
   trip.temperature = drivingTemperatureAfter(step);
   trip.speed = speedAfter(step);
+  if (trip.speed <= speedLimitMph + policeSpeedBufferMph) trip.cruiseSlowing = false;
   trip.peakSpeedMph = Math.max(trip.peakSpeedMph, trip.speed);
   if (radarActive) trip.radarWarningLeft = Math.max(0, radarTimeLeft - step);
 
@@ -3323,9 +3339,15 @@ function advance(minutes) {
     if (reachedEnd && endMile === finishBrakeMile) {
       trip.finishBrakeTau = approachBrakeTimeConstant(scenario.miles, finishApproachSpeedMph);
     }
-    if (trip.hasCruiseControl && reachedEnd && endMile === speedZoneMile
-      && postedLimitAt(trip.miles) !== speedLimitMph) {
-      setTargetToPostedLimit();
+    if (trip.hasCruiseControl && !pullingOver && reachedEnd && endMile === speedZoneMile) {
+      const newLimit = postedLimitAt(trip.miles);
+      if (newLimit !== speedLimitMph) {
+        const alreadySlowing = trip.cruiseSlowing;
+        setTargetToPostedLimit();
+        trip.cruiseSlowing = !signaled && !inPursuit && !radarActive
+          && trip.speed > newLimit + policeSpeedBufferMph
+          && (alreadySlowing || (newLimit < speedLimitMph && trip.speed <= speedLimitMph + policeSpeedBufferMph));
+      }
     }
     let resolvedRadar = false;
     if (radarActive) {
@@ -3769,7 +3791,9 @@ function refuel(minutes) {
   trip.minutes = Math.min(scenario.minutes, trip.minutes + step);
   trip.fuel = Math.min(tankCapacity, trip.fuel + delivered);
   trip.temperature = engineOffTemperatureAfter(step);
-  const cost = fuelCostCents(pump.delivered, stationAhead().priceMills);
+  const {priceMills} = stationAhead();
+  if (delivered > 0) trip.highestFuelPriceMills = Math.max(trip.highestFuelPriceMills ?? 0, priceMills);
+  const cost = fuelCostCents(pump.delivered, priceMills);
   trip.cashCents -= cost - pump.paidCents;
   pump.paidCents = cost;
   pump.log.minutes += step;
@@ -3835,7 +3859,7 @@ function startAnimation() {
       if (trip.mode === 'fueling') refuel(minutes);
       else if (trip.mode === 'cooling') coolRoadside(minutes);
       else if (trip.mode === 'towing') advanceTow(minutes * towingClockMultiplier);
-      else if (trip.mode === 'repairing') advanceRepair(minutes);
+      else if (trip.mode === 'repairing') advanceRepair(minutes * towingClockMultiplier);
       else if (trip.mode === 'ticket') serveTicket(minutes);
       else if (decidingWithPolice) waitForPoliceDecision(minutes);
       else if (atGasStation() || trip.mode === 'towChoice') waitWithEngineOff(minutes);
@@ -4079,6 +4103,7 @@ ui.accept.addEventListener('click', () => {
   trip.hasRadarDetector = ui.buyRadarDetector.checked;
   trip.hasCruiseControl = ui.buyCruiseControl.checked;
   trip.cashCents -= accessoryCost;
+  trip.startingCashCents = trip.cashCents;
   if (trip.insured) logTripEvent('Towing insurance', towingInsurancePriceCents(scenario.miles));
   if (trip.hasRadarDetector) logTripEvent('Radar detector', radarDetectorCents);
   if (trip.hasCruiseControl) logTripEvent('Cruise control', cruiseControlCents);
@@ -4091,6 +4116,7 @@ ui.accept.addEventListener('click', () => {
 });
 ui.reroll.addEventListener('click', newScenario);
 ui.throttle.addEventListener('input', () => {
+  trip.cruiseSlowing = false;
   trip.target = Math.min(Number(ui.throttle.value), availableTopSpeed());
   render();
 });
