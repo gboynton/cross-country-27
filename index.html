@@ -130,7 +130,8 @@ progress::-moz-progress-bar{border-radius:1rem;background:var(--green)}
 .game-header-actions{display:flex;align-items:center;flex-wrap:wrap;gap:.5rem}
 .cabinet-table{width:100%;border-collapse:collapse;font-size:.875rem}
 .cabinet-table :is(th,td){padding:.45rem .25rem;text-align:left;border-bottom:1px solid var(--edge);overflow-wrap:anywhere}
-.cabinet-table :nth-child(2){text-align:center;font-variant-numeric:tabular-nums}
+.cabinet-table td{font-variant-numeric:tabular-nums}
+.cabinet-table .unearned-award{color:var(--muted);opacity:.65}
 .diagnosis-verdict[data-truthful="true"]{color:var(--green)}
 .diagnosis-verdict[data-truthful="false"]{color:#ff9a82}
 .trip-result .buttons{margin-top:1.4rem}
@@ -554,7 +555,7 @@ main[data-compact] .pace-labels{font-size:.8rem;column-gap:.35rem}
     <h2 id="awardCabinetTitle">Award Cabinet</h2>
     <p id="cabinetStorageNote" class="muted" hidden>Awards are saved for this session.</p>
     <table class="cabinet-table">
-      <thead><tr><th scope="col">Award</th><th scope="col">Earned</th><th scope="col">Personal best</th></tr></thead>
+      <thead><tr><th scope="col">Award</th><th scope="col">Personal best</th></tr></thead>
       <tbody id="cabinetRows"></tbody>
     </table>
     <form method="dialog" class="buttons"><button type="submit" autofocus>Close</button></form>
@@ -615,6 +616,7 @@ const refusedBribeLines = [
   'Do I look like some kind of crook?',
   'That offer comes with a complimentary ride downtown.',
   'Keep your money. I’ll keep the keys.',
+  'Do not pass Go.  Do not collect $200.',
   'I was almost out of paperwork. Thank you.',
 ];
 const policeSignalGraceMinutes = 4;
@@ -757,7 +759,7 @@ const fallbackMechanicBluff = {
 const mechanicPreventiveWarningMilesRange = [20,35];
 const mechanicPreventiveMissChance = 0.25;
 const preventiveRepairs = [
-  {part:'worn tire', warning:'The tread is wearing thin. The tire could go flat and leave you needing a tow.', key:'flatMilesLeft',
+  {part:'worn tire', warning:'The tread is wearing thin.', key:'flatMilesLeft',
     rate:() => flatTiresPer100Miles, cents:1800, minutes:3},
   {part:'cooling hose', warning:'A worn cooling hose can leak coolant. If it fails, the engine can overheat more easily.', key:'coolingMilesLeft',
     rate:() => coolingFailuresPer100Miles, cents:1900, minutes:2},
@@ -854,6 +856,8 @@ const cityTemperatures = {
 const towCompanyPrefixes = [
   'Blue Ridge',
   'Acme',
+  'Bozo',
+  'Crooked',
   'Advanced',
   'Boynton',
   'Blatford',
@@ -862,7 +866,6 @@ const towCompanyPrefixes = [
   'Crossroads',
   'Daybreak',
   'Highway Star',
-  'Iron Horse',
   'Pioneer',
   'Silverline',
 ];
@@ -883,6 +886,7 @@ const towSlogans = [
   'One tow over the line.',
   'Three stars on Yelp.',
   'Choose us or someone else.',
+  'We appreciate your crappy car.',
   'We towed you so.'
 ];
 const generatedGasStationNameChance = 1 / 3;
@@ -892,7 +896,8 @@ const gasStationNames = [
   'Blatford Gas & Go',
   'Top Banana Service',
   'Crossroads Gas',
-  'Bluebird Fuel',
+  'Gassy McGasface',
+  'When you gotta tow you gotta tow',
   'Roadside Standard',
   'Pine Ridge Service',
   'Last Chance Fuel',
@@ -912,6 +917,7 @@ const gasStationNames = [
 const generatedGasStationSuffixes = ['Gas', 'Fuel', 'Service', 'Gas & Go'];
 const gasStationSlogans = [
   'Restroom key available to qualified buyers.',
+  'Good gas, but avoid the restroom.',
   'Free air. Advice costs extra.',
   'Honest gallons. Optimistic coffee.',
   'Last gas before the next gas.',
@@ -931,10 +937,11 @@ const gasStationSlogans = [
 const mechanicQuips = [
   'I can explain it for free. But the repair will cost you.',
   'The good news is I found it without taking the radio out.',
+  'When was that last time you had this thing checked?',
   'I’ve seen worse. But not much worse.',
   'It’s giving its two weeks’ notice.',
   'Do you feel lucky, punk?',
-  'My pants might be on fire.',
+  'But then again, my pants might be on fire.',
   'Then again, I might be wrong.',
   'What else could possibly go wrong?',
 ];
@@ -1179,7 +1186,7 @@ const townRoutes = [
     ['Irvine, CA', 40],
     ['San Clemente, CA', 61],
     ['Oceanside, CA', 83],
-    ['Encinitas, CA', 96],
+    ['Del Mar, CA', 100],
   ]},
   {from:'Spokane', to:'Missoula', roadMiles:198, towns:[
     ['Spokane Valley, WA', 9],
@@ -1537,6 +1544,7 @@ const townRoutes = [
     ['Los Angeles, CA', 1133],
     ['Anaheim, CA', 1159],
     ['Oceanside, CA', 1217],
+    ['Del Mar, CA',1230],
   ]},
   {from:'San Francisco', to:'Los Angeles', roadMiles:381, towns:[
     ['San Leandro, CA', 14],
@@ -1561,6 +1569,7 @@ const townRoutes = [
     ['Irvine, CA', 421],
     ['San Clemente, CA', 442],
     ['Oceanside, CA', 464],
+    ['Del Mar, CA',474],
   ]},
 ];
 
@@ -3047,6 +3056,10 @@ function tripAwards(won) {
     ['Bargain Hunter', 'Highest price paid was ' + fuelPrice + ' per gallon.',
       won && highestFuelPrice !== null && highestFuelPrice <= bargainHunterMaxPriceMills,
       -highestFuelPrice, fuelPrice + ' per gallon max'],
+    ['King of the Road', 'Finished a 3,000-mile trip with ' + spareTime + ' to spare.',
+      won && scenario.miles === 3000, timeLeft, spareTime + ' to spare'],
+    ['Mas Macho', 'Finished a Hard scenario on time.',
+      won && trip.startingDifficulty === 'hard', scenario.miles, longest],
     ['Lead Foot', Number(peak) > 95 ? 'Reached ' + peak + ' mph.' : 'Exceeded 95 mph.',
       trip.peakSpeedMph > 95, trip.peakSpeedMph, Number(peak) > 95 ? peak + ' mph' : 'Over 95 mph'],
   ];
@@ -3069,6 +3082,25 @@ function recordCabinetAwards(awards) {
   }
 }
 
+const awardDefinitions = {
+  'Honorary Tow Truck Passenger':'Finish after completing at least two tows.',
+  'Exact Change':'Finish with exactly $0.00 left.',
+  'Early Bird':'Finish at least 10 minutes early.',
+  'Money Miser':'Finish with at least $50 left.',
+  'Running on Empty':'Finish with less than 0.2 gallons left.',
+  'Lie Detector':'Finish after hearing at least one lie from the mechanic and completing none of the fake repairs.',
+  'Outlaw':'Cross the finish line with police in pursuit.',
+  'Lawful Citizen':'Finish without a police stop or an active police encounter at the finish line.',
+  'Photo Finish':'Finish with less than 30 seconds to spare.',
+  'Factory Fresh':'Finish without a breakdown or a completed repair.',
+  'Scenic Detour':'Finish after being towed backward.',
+  'Second Wind':'Finish after running out of gas.',
+  'Bargain Hunter':'Finish after buying gas at least once and paying $4.00 per gallon or less at every stop.',
+  'King of the Road':'Finish a 3,000-mile trip on time.',
+  'Mas Macho':'Finish a scenario rated Hard when you accept it.',
+  'Lead Foot':'Finish after exceeding 95 mph at any point in the trip.',
+};
+
 function showAwardCabinet() {
   const rows = tripAwards(false).map(([name]) => {
     const record = awardCabinet[name];
@@ -3076,11 +3108,11 @@ function showAwardCabinet() {
     const title = document.createElement('th');
     title.scope = 'row';
     title.textContent = name;
-    const count = document.createElement('td');
-    count.textContent = String(record?.count ?? 0);
+    title.title = awardDefinitions[name];
+    if (!record) row.className = 'unearned-award';
     const best = document.createElement('td');
     best.textContent = record?.best ?? '—';
-    row.append(title, count, best);
+    row.append(title, best);
     return row;
   });
   ui.cabinetRows.replaceChildren(...rows);
@@ -3094,6 +3126,7 @@ function renderTripAwards(won) {
     const row = document.createElement('li');
     const title = document.createElement('strong');
     title.textContent = name;
+    title.title = awardDefinitions[name];
     const detail = document.createElement('span');
     detail.className = 'result-award-reason muted';
     detail.textContent = reason;
@@ -4104,6 +4137,7 @@ ui.accept.addEventListener('click', () => {
   trip.hasCruiseControl = ui.buyCruiseControl.checked;
   trip.cashCents -= accessoryCost;
   trip.startingCashCents = trip.cashCents;
+  trip.startingDifficulty = ui.difficultyLabel.dataset.level;
   if (trip.insured) logTripEvent('Towing insurance', towingInsurancePriceCents(scenario.miles));
   if (trip.hasRadarDetector) logTripEvent('Radar detector', radarDetectorCents);
   if (trip.hasCruiseControl) logTripEvent('Cruise control', cruiseControlCents);
