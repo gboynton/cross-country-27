@@ -138,6 +138,10 @@ progress::-moz-progress-bar{border-radius:1rem;background:var(--green)}
 [hidden]{display:none!important}
 @media(max-width:700px){.console{grid-template-columns:1fr}.panel{padding:1rem}}
 @media(max-width:520px){.gauges{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.route-choice{display:grid;gap:.3rem;margin:.45rem 0 .75rem}
+.route-choice label{color:var(--muted);font-size:.875rem}
+.route-choice select,.difficulty-choice select{width:100%;min-width:0;padding:.45rem;border:1px solid var(--edge);border-radius:.35rem;background:var(--panel);color:var(--ink);font:inherit}
+.difficulty-choice dd{display:flex;align-items:center;flex-wrap:wrap;justify-content:flex-end;gap:.3rem}.difficulty-choice select{width:auto;max-width:100%}
 #difficultyLabel{font-weight:750}
 #difficultyLabel[data-level="easy"]{color:var(--green)}
 #difficultyLabel[data-level="medium"]{color:#ffd35b}
@@ -302,13 +306,30 @@ main[data-compact] .pace-labels{font-size:.8rem;column-gap:.35rem}
           <span>Speed<br>limit</span><strong id="postedSpeedLimit"></strong><span class="sr-only">mph</span>
         </div>
       </div>
+      <div id="routeChoice" class="route-choice">
+        <label for="routePicker">Choose a route</label>
+        <select id="routePicker">
+          <option value="">Random route</option>
+        </select>
+      </div>
       <dl>
         <div><dt>Route distance</dt><dd id="distance"></dd></div>
         <div><dt>Time allowance</dt><dd id="allowance"></dd></div>
         <div><dt>Average speed needed</dt><dd id="scenarioPace"></dd></div>
         <div><dt>Starting cash</dt><dd id="cash"></dd></div>
         <div><dt>Outside temperature</dt><dd id="weather"></dd></div>
-        <div><dt>Difficulty</dt><dd id="difficultyLabel" aria-live="polite"></dd></div>
+        <div class="difficulty-choice">
+          <dt><label for="difficultyPicker">Difficulty</label></dt>
+          <dd>
+            <select id="difficultyPicker">
+              <option value="">Automatic</option>
+              <option value="easy">Easy</option>
+              <option value="medium">Medium</option>
+              <option value="hard">Hard</option>
+            </select>
+            <span id="difficultyLabel" aria-live="polite"></span>
+          </dd>
+        </div>
       </dl>
       <div id="scenarioOptions">
         <label><input id="buyInsurance" type="checkbox" checked> Towing insurance · <span id="insurancePrice"></span></label><br>
@@ -683,6 +704,11 @@ const shortTripStartingCashBonusCents = 1200;
 const longTripStartingCashBonusCents = 4200;
 const startingCashBonusCentsPerMile = 7;
 const ambientVariationF = 7;
+const difficultyPresets = {
+  easy:{time:1.10, cash:1.15},
+  medium:{time:1, cash:1},
+  hard:{time:0.90, cash:0.85},
+};
 const difficultyTrials = 200;
 const easyCompletionRate = 0.75;
 const mediumCompletionRate = 0.40;
@@ -819,6 +845,7 @@ const routes = [
   ['Boston', 'Philadelphia', 310], ['Los Angeles', 'Phoenix', 375],
   ['Atlanta', 'Orlando', 440], ['Denver', 'Salt Lake City', 500],
   ['Chicago', 'Denver', 1000], ['Boston', 'Orlando', 1300],
+  ['Chicago', 'Los Angeles', 2190, undefined, {name:'Route 66', oneWay:true}],
   ['Seattle', 'Chicago', 2060], ['San Francisco', 'Nashville', 2300],
   ['Seattle', 'Atlanta', 2650], ['Los Angeles', 'Boston', 3000],
   ['Seattle', 'San Francisco', 810, 87], ['Seattle', 'Los Angeles', 1140],
@@ -1366,6 +1393,18 @@ const townRoutes = [
     ['Evanston, WY', 453],
     ['Coalville, UT', 491],
   ]},
+  {from:'Chicago', to:'Los Angeles', roadMiles:2190, towns:[
+    ['St. Louis, MO', 310],
+    ['Joplin, MO', 580],
+    ['Oklahoma City, OK', 840],
+    ['Amarillo, TX', 1100],
+    ['Gallup, NM', 1530],
+    ['Winona, AZ', 1700],
+    ['Flagstaff, AZ', 1720],
+    ['Kingman, AZ', 1870],
+    ['Barstow, CA', 2060],
+    ['San Bernardino, CA', 2140],
+  ]},
   {from:'Chicago', to:'Denver', roadMiles:1003, towns:[
     ['DeKalb, IL', 59],
     ['Davenport, IA', 170],
@@ -1585,9 +1624,9 @@ function townsAlongRoute(from, to, miles) {
 
 function newScenario() {
   const choices = routes.length > 1 ? routes.filter(route => route !== scenario?.route) : routes;
-  const route = choices[randomInteger(0, choices.length - 1)];
-  const [origin, destination, miles, minimumPacePercent] = route;
-  const [from, to] = Math.random() < .5 ? [origin, destination] : [destination, origin];
+  const route = routes[ui.routePicker.value] ?? choices[randomInteger(0, choices.length - 1)];
+  const [origin, destination, miles, minimumPacePercent, options] = route;
+  const [from, to] = Math.random() < .5 || options?.oneWay ? [origin, destination] : [destination, origin];
   const seasonIndex = randomInteger(0, seasons.length - 1);
   const regionalTemperature = (cityTemperatures[origin][seasonIndex]
     + cityTemperatures[destination][seasonIndex]) / 2;
@@ -1603,7 +1642,7 @@ function newScenario() {
     + (miles >= extendedTripBonusStartsAtMiles ? extendedTripBudgetCents : 0)
     + Math.max(0, miles - crossCountryTripStartsAboveMiles) * crossCountryBudgetCentsPerMile;
   scenario = {
-    route, from, to, miles,
+    route, from, to, miles, routeName:options?.name,
     speedZones,
     season:seasons[seasonIndex],
     ambientTemperatureF,
@@ -1615,8 +1654,23 @@ function newScenario() {
     firstFlatMiles:nextFailureDistance(flatTiresPer100Miles),
     stations:createStations(miles)
   };
-  difficultyCache.clear();
+  scenario.baseMinutes = scenario.minutes;
+  scenario.baseCashCents = scenario.cashCents;
+  applyDifficultyPreset();
   resetScenario();
+}
+
+function applyDifficultyPreset() {
+  const preset = difficultyPresets[ui.difficultyPicker.value];
+  const cashStep = startingCashStepDollars * 100;
+  scenario.minutes = preset ? Math.round(scenario.baseMinutes * preset.time) : scenario.baseMinutes;
+  scenario.cashCents = preset ? Math.round(scenario.baseCashCents * preset.cash / cashStep) * cashStep : scenario.baseCashCents;
+  difficultyCache.clear();
+}
+
+function renderTripAllowance() {
+  ui.allowance.textContent = duration(scenario.minutes);
+  ui.scenarioPace.textContent = (scenario.miles * 60 / scenario.minutes).toFixed(1) + ' mph';
 }
 
 function resetScenario() {
@@ -1635,10 +1689,10 @@ function resetScenario() {
     hasCruiseControl:false, cruiseSlowing:false, hasRadarDetector:false, radarWarningLeft:null, flatTireActive:false, eventLog:[], mechanicDiagnoses:[], completedTows:0, peakSpeedMph:0, backwardTowMiles:0, highestFuelPriceMills:null,
     policeDialogueIndex:Math.floor(scenario.cashCents / (startingCashStepDollars * 100)), policeFarewell:null
   };
-  ui.route.textContent = from + ' to ' + to;
+  const endpoints = from + ' to ' + to;
+  ui.route.textContent = scenario.routeName ? scenario.routeName + ' · ' + endpoints : endpoints;
   ui.distance.textContent = miles + ' mi';
-  ui.allowance.textContent = duration(scenario.minutes);
-  ui.scenarioPace.textContent = (scenario.miles * 60 / scenario.minutes).toFixed(1) + ' mph';
+  renderTripAllowance();
   ui.weather.textContent = scenario.ambientTemperatureF + ' °F · ' + scenario.season;
   ui.throttle.max = availableTopSpeed();
   ui.throttle.value = trip.target;
@@ -1682,6 +1736,8 @@ function updateControls(message, clearWhenMoving = false) {
   const active = trip.mode !== 'ready' && trip.mode !== 'finished';
   ui.accept.hidden = trip.mode !== 'ready';
   ui.scenarioOptions.hidden = trip.mode !== 'ready';
+  ui.routeChoice.hidden = trip.mode !== 'ready';
+  ui.difficultyPicker.hidden = trip.mode !== 'ready';
   ui.radarDetectorNote.hidden = !trip.hasRadarDetector || trip.mode === 'finished';
   ui.cruiseControlNote.hidden = !trip.hasCruiseControl || trip.mode === 'finished';
   ui.insuranceNote.hidden = !trip.insured || trip.mode === 'ready';
@@ -2575,6 +2631,14 @@ function simulateDifficultyDrive(route, cash, insured, radar, random, policeRand
 
 function renderDifficulty() {
   if (trip.mode !== 'ready') return;
+  const selected = ui.difficultyPicker.value;
+  if (selected) {
+    ui.difficultyLabel.textContent = capitalizeName(selected);
+    ui.difficultyLabel.dataset.level = selected;
+    ui.difficultyLabel.hidden = true;
+    return;
+  }
+  ui.difficultyLabel.hidden = false;
   const insured = ui.buyInsurance.checked;
   const radar = ui.buyRadarDetector.checked;
   const options = Number(insured) * 2 + Number(radar) + Number(ui.buyCruiseControl.checked) * 4;
@@ -4121,6 +4185,16 @@ function updateTripOptions() {
   renderDifficulty();
 }
 
+ui.difficultyPicker.addEventListener('change', () => {
+  if (trip.mode !== 'ready') return;
+  applyDifficultyPreset();
+  trip.cashCents = scenario.cashCents;
+  trip.startingCashCents = scenario.cashCents;
+  trip.policeDialogueIndex = Math.floor(scenario.cashCents / (startingCashStepDollars * 100));
+  renderTripAllowance();
+  renderDifficulty();
+  render();
+});
 ui.buyInsurance.addEventListener('change', updateTripOptions);
 ui.buyRadarDetector.addEventListener('change', updateTripOptions);
 ui.buyCruiseControl.addEventListener('change', updateTripOptions);
@@ -4138,6 +4212,7 @@ ui.accept.addEventListener('click', () => {
   trip.cashCents -= accessoryCost;
   trip.startingCashCents = trip.cashCents;
   trip.startingDifficulty = ui.difficultyLabel.dataset.level;
+  ui.difficultyLabel.hidden = false;
   if (trip.insured) logTripEvent('Towing insurance', towingInsurancePriceCents(scenario.miles));
   if (trip.hasRadarDetector) logTripEvent('Radar detector', radarDetectorCents);
   if (trip.hasCruiseControl) logTripEvent('Cruise control', cruiseControlCents);
@@ -4148,6 +4223,14 @@ ui.accept.addEventListener('click', () => {
   ui.throttle.focus();
   startAnimation();
 });
+for (const [index, [from, to, miles, , options]] of routes.entries()) {
+  const option = document.createElement('option');
+  option.value = String(index);
+  const endpoints = from + (options?.oneWay ? ' to ' : ' ↔ ') + to;
+  option.textContent = (options?.name ? options.name + ' · ' : '') + endpoints + ' (' + miles + ' mi)';
+  ui.routePicker.append(option);
+}
+ui.routePicker.addEventListener('change', newScenario);
 ui.reroll.addEventListener('click', newScenario);
 ui.throttle.addEventListener('input', () => {
   trip.cruiseSlowing = false;
