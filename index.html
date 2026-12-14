@@ -681,7 +681,7 @@ const checkEngineCueHz = [659.25, 493.88];
 const lowFuelCueHz = [329.63, 329.63];
 const highTemperatureCueHz = [587.33, 698.46, 783.99];
 const radarBeepHz = 880;
-const radarBeepIntervalSeconds = 0.2;
+const radarBeepIntervalSeconds = 0.48;
 const radarBeepDurationSeconds = 0.085;
 const breakdownCueHz = [260, 170];
 const flatTirePopSeconds = 0.12;
@@ -728,7 +728,7 @@ const mediumCompletionRate = 0.40;
 const difficultyFuelReserveGallons = 0.25;
 const difficultyStationDecisionMinutes = 0.2;
 const difficultySpeedLimitReactionSeconds = 0.55;
-const difficultyRadarReactionSecondsRange = [0.4, 0.9];
+const difficultyRadarReactionSecondsRange = [0.35, 0.7];
 const difficultyPaceReviewMiles = 5;
 const difficultyRadarRecoveryMiles = 1;
 
@@ -3474,6 +3474,7 @@ function advance(minutes) {
       const currentLimit = postedLimitAt(trip.miles);
       if (trip.speed <= currentLimit + radarSpeedToleranceMph + 1e-8) {
         clearRadarWarning();
+        if (trip.hasCruiseControl) setTargetToPostedLimit();
         resolvedRadar = true;
         const reaction = trip.radarReactionMs;
         updateControls(reaction === null ? 'You slowed down in time. No ticket.'
