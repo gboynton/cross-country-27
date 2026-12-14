@@ -136,6 +136,19 @@ progress::-moz-progress-bar{border-radius:1rem;background:var(--green)}
 .diagnosis-verdict[data-truthful="false"]{color:#ff9a82}
 .trip-result .buttons{margin-top:1.4rem}
 [hidden]{display:none!important}
+.dashboard-panel{position:relative}
+.radar-slow-down{
+  display:grid;place-items:center;position:absolute;inset:0;z-index:5;
+  width:100%;height:100%;margin:0;padding:0;border:0;border-radius:inherit;
+  background:#16110dd9;color:#191500;
+  font:900 clamp(1.75rem,5vw,3rem) system-ui,sans-serif;touch-action:manipulation
+}
+.radar-slow-down::before{
+  content:"";grid-area:1 / 1;width:clamp(5.5rem,15vw,8rem);aspect-ratio:1;box-sizing:border-box;
+  transform:rotate(45deg);border-radius:.32rem;background:#ffd200;
+  border:3px solid #211b08;box-shadow:0 0 0 2px #ffd200
+}
+.radar-slow-down span{grid-area:1 / 1;position:relative}
 @media(max-width:700px){.console{grid-template-columns:1fr}.panel{padding:1rem}}
 @media(max-width:520px){.gauges{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .route-choice{display:grid;gap:.3rem;margin:.45rem 0 .75rem}
@@ -481,6 +494,7 @@ main[data-compact] .pace-labels{font-size:.8rem;column-gap:.35rem}
       </div>
     </section>
     <section class="panel dashboard-panel" aria-label="Dashboard">
+      <button id="radarSlowDown" class="radar-slow-down" type="button" aria-label="Slow down" hidden><span>SLOW</span></button>
       <div class="dashboard-heading">
         <div class="label">Dashboard</div>
         <div class="dashboard-cash">Cash on hand <strong id="cashOnHand"></strong></div>
@@ -596,7 +610,7 @@ const speedTimeConstant = 1; // Driving minutes
 const speedLimitsMph = [60, 65, 70, 75];
 const speedZoneFractions = [0.33, 0.66];
 const policeSpeedBufferMph = 5;
-const speedingHazardPerMphMinute = 0.005;
+const speedingHazardPerMphMinute = 0.01;
 const ticketBaseFineCents = 500;
 const ticketCentsPerMphOver = 75;
 const ticketStopMinutes = 5;
@@ -643,8 +657,7 @@ const refusedBribeLines = [
 const policeSignalGraceMinutes = 4;
 const radarDetectorCents = 400;
 const cruiseControlCents = 500;
-const radarMissChance = 0.25;
-const radarWarningSecondsRange = [0.85, 1.15];
+const radarWarningSecondsRange = [0.3, 0.75];
 const radarBrakingTimeConstantSeconds = 0.07;
 const radarSpeedToleranceMph = 0.25;
 
@@ -714,7 +727,8 @@ const easyCompletionRate = 0.75;
 const mediumCompletionRate = 0.40;
 const difficultyFuelReserveGallons = 0.25;
 const difficultyStationDecisionMinutes = 0.2;
-const difficultyRadarReactionSeconds = 0.55;
+const difficultySpeedLimitReactionSeconds = 0.55;
+const difficultyRadarReactionSecondsRange = [0.2, 0.4];
 const difficultyPaceReviewMiles = 5;
 const difficultyRadarRecoveryMiles = 1;
 
@@ -1686,7 +1700,7 @@ function resetScenario() {
     engineFaultMilesLeft:scenario.firstEngineFaultMiles,
     powerDip:false, powerPhaseMilesLeft:Infinity,
     ticketRiskLeft:nextTicketThreshold(), ticket:null, policeStopped:false, policeSignalLeft:null, pursuitRiskLeft:null,
-    hasCruiseControl:false, cruiseSlowing:false, hasRadarDetector:false, radarWarningLeft:null, flatTireActive:false, eventLog:[], mechanicDiagnoses:[], completedTows:0, peakSpeedMph:0, backwardTowMiles:0, highestFuelPriceMills:null,
+    hasCruiseControl:false, cruiseSlowing:false, hasRadarDetector:false, radarWarningLeft:null, radarCueTime:null, radarWindowMs:null, radarReactionMs:null, radarPausedAt:null, flatTireActive:false, eventLog:[], mechanicDiagnoses:[], completedTows:0, peakSpeedMph:0, backwardTowMiles:0, highestFuelPriceMills:null,
     policeDialogueIndex:Math.floor(scenario.cashCents / (startingCashStepDollars * 100)), policeFarewell:null
   };
   const endpoints = from + ' to ' + to;
@@ -2314,6 +2328,7 @@ function renderPolice() {
   const pursuing = mode === 'driving' && trip.pursuitRiskLeft !== null;
   ui.policeCar.toggleAttribute('hidden', !radarAlert && !signaled && !caught && !pursuing && mode !== 'ticket' && mode !== 'ticketDecision');
   ui.policeCar.toggleAttribute('data-signaling', policeLightsActive());
+  ui.radarSlowDown.hidden = !radarAlert || trip.mode === 'paused';
   ui.policePanel.hidden = !radarAlert && !signaled && !caught && !pursuing;
   if (ui.policePanel.hidden) return;
   ui.policeChoices.hidden = !caught;
@@ -2321,7 +2336,7 @@ function renderPolice() {
   ui.policeChoices.disabled = trip.mode === 'paused';
   if (radarAlert) {
     ui.policeTitle.textContent = 'Radar alert';
-    const secondsLeft = (trip.radarWarningLeft / drivingMinutesPerSecond).toFixed(1);
+    const secondsLeft = (trip.radarWarningLeft / drivingMinutesPerSecond).toFixed(2);
     ui.policeDetails.textContent = 'Slow to ' + postedLimitAt(trip.miles)
       + ' mph before the officer signals. ' + secondsLeft + ' sec.';
   } else if (signaled) {
@@ -2520,22 +2535,22 @@ function simulateDifficultyDrive(route, cash, insured, radar, random, policeRand
     const overBuffer = excess - policeSpeedBufferMph;
     if (overBuffer <= 0) return true;
     // A careful driver reacts to a lower sign, with some exposure while the car decelerates.
-    const reaction = difficultyRadarReactionSeconds * drivingMinutesPerSecond;
+    const reaction = difficultySpeedLimitReactionSeconds * drivingMinutesPerSecond;
     const brakingExposure = policeSpeedBufferMph > 0
       ? speedTimeConstant * (overBuffer - policeSpeedBufferMph * Math.log(excess / policeSpeedBufferMph))
       : speedTimeConstant * overBuffer;
     const exposure = overBuffer * reaction + brakingExposure;
     if (policeRandom() >= -Math.expm1(-speedingHazardPerMphMinute * exposure)) return true;
-    return handlePoliceEncounter(excess, Math.max(1, Math.round(excess / 2)));
+    return handlePoliceEncounter(Math.max(1, Math.round(excess / 2)));
   }
 
-  function handlePoliceEncounter(excess, citedMphOver) {
-    if (radar && policeRandom() >= radarMissChance) {
+  function handlePoliceEncounter(citedMphOver) {
+    if (radar) {
       const [min, max] = radarWarningSecondsRange;
       const windowSeconds = min + (max - min) * policeRandom();
-      const brakeSeconds = radarBrakingTimeConstantSeconds
-        * Math.max(0, Math.log(excess / radarSpeedToleranceMph));
-      if (difficultyRadarReactionSeconds + brakeSeconds <= windowSeconds) {
+      const [minReaction, maxReaction] = difficultyRadarReactionSecondsRange;
+      const reactionSeconds = minReaction + (maxReaction - minReaction) * policeRandom();
+      if (reactionSeconds <= windowSeconds) {
         driveLegallyUntilMile = car.mile + difficultyRadarRecoveryMiles;
         return true;
       }
@@ -2613,7 +2628,7 @@ function simulateDifficultyDrive(route, cash, insured, radar, random, policeRand
     } else if (distance === policeDistance) {
       policeRiskLeft = nextPoliceRisk();
       const excess = speed - zone.limit;
-      if (!handlePoliceEncounter(excess, Math.round(excess))) return 'ticket';
+      if (!handlePoliceEncounter(Math.round(excess))) return 'ticket';
     } else if (nextZone?.mile === car.mile && !handleLowerLimit(speed, nextZone.limit, zone.limit)) {
       return 'ticket';
     }
@@ -3403,9 +3418,12 @@ function advance(minutes) {
   } else if (policeEvent) {
     passStationsBehindCar();
     if (inPursuit) catchDriver();
-    else if (trip.hasRadarDetector && Math.random() >= radarMissChance) {
+    else if (trip.hasRadarDetector) {
       const [min, max] = radarWarningSecondsRange;
       trip.radarWarningLeft = (min + Math.random() * (max - min)) * drivingMinutesPerSecond;
+      trip.radarCueTime = radarClockMs();
+      trip.radarWindowMs = trip.radarWarningLeft / drivingMinutesPerSecond * 1000;
+      trip.radarReactionMs = null;
       updateControls('Your radar detector picked up a police car.');
     } else signalPolice(speedLimitMph);
   } else if (pullingOver && step === timeToStop) {
@@ -3452,7 +3470,9 @@ function advance(minutes) {
       if (trip.speed <= currentLimit + radarSpeedToleranceMph + 1e-8) {
         clearRadarWarning();
         resolvedRadar = true;
-        updateControls('You slowed down in time. No ticket.');
+        const reaction = trip.radarReactionMs;
+        updateControls(reaction === null ? 'You slowed down in time. No ticket.'
+          : 'You slowed down in time. Reaction time ' + reaction + ' ms. No ticket.');
       } else if (trip.radarWarningLeft === 0) {
         trip.radarWarningLeft = null;
         signalPolice(currentLimit);
@@ -3502,6 +3522,10 @@ function timeToReachRadarSpeed(limitMph) {
   if (trip.speed <= threshold) return 0;
   if (target >= threshold) return Infinity;
   return currentSpeedTimeConstant() * Math.log((trip.speed - target) / (threshold - target));
+}
+
+function radarClockMs() {
+  return globalThis.performance?.now() ?? Date.now();
 }
 
 function clearRadarWarning() {
@@ -3971,6 +3995,7 @@ function startAnimation() {
 }
 
 function pauseTrip() {
+  if (trip.radarWarningLeft !== null) trip.radarPausedAt = radarClockMs();
   trip.pausedMode = trip.mode;
   trip.mode = 'paused';
   cancelAnimationFrame(frameStart);
@@ -4232,6 +4257,22 @@ for (const [index, [from, to, miles, , options]] of routes.entries()) {
 }
 ui.routePicker.addEventListener('change', newScenario);
 ui.reroll.addEventListener('click', newScenario);
+ui.radarSlowDown.addEventListener('click', () => {
+  if (trip.mode !== 'driving' || trip.radarWarningLeft === null || trip.radarWarningLeft <= 0) return;
+  if (trip.radarReactionMs !== null) return;
+  if (trip.radarCueTime !== null) {
+    const reactionMs = radarClockMs() - trip.radarCueTime;
+    if (reactionMs > trip.radarWindowMs) return;
+    trip.radarReactionMs = Math.round(reactionMs);
+  }
+  trip.cruiseSlowing = false;
+  trip.target = 0;
+  ui.throttle.value = '0';
+  // A timely tap leaves enough time for the car to complete the braking.
+  const brakingTime = timeToReachRadarSpeed(postedLimitAt(trip.miles));
+  trip.radarWarningLeft = Math.max(trip.radarWarningLeft, brakingTime);
+  render();
+});
 ui.throttle.addEventListener('input', () => {
   trip.cruiseSlowing = false;
   trip.target = Math.min(Number(ui.throttle.value), availableTopSpeed());
@@ -4242,6 +4283,10 @@ ui.pause.addEventListener('click', () => {
     pauseTrip();
   } else {
     trip.mode = trip.pausedMode;
+    if (trip.radarPausedAt !== null) {
+      trip.radarCueTime += radarClockMs() - trip.radarPausedAt;
+      trip.radarPausedAt = null;
+    }
     unlockSound();
     const message = trip.mode === 'fueling' ? 'Refueling resumed.'
       : trip.mode === 'cooling' ? 'Cooling down.'
